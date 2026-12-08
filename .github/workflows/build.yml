@@ -1,0 +1,52 @@
+name: Build UniWake Static ARM64
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Build BPF skeleton and static musl binary
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD:/work" -w /work alpine:3.20 sh -eu -c '
+              apk add --no-cache clang llvm bpftool gcc musl-dev pkgconfig \
+                libbpf-dev libbpf-static elfutils-dev elfutils-static \
+                zlib-dev zlib-static zstd-static linux-headers
+
+              mkdir -p build
+
+              # 1. 编译 eBPF 字节码
+              clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 \
+                -Isrc -c src/uniwake.bpf.c -o build/uniwake.bpf.o
+
+              # 2. 生成 CO-RE Skeleton 头文件
+              bpftool gen skeleton build/uniwake.bpf.o > build/uniwake.skel.h
+
+              # 3. 静态链接 musl 单二进制
+              LIBS="$(pkg-config --static --libs libbpf 2>/dev/null || echo "-lbpf -lelf -lz -lzstd")"
+              gcc -O2 -Wall -Wextra -static \
+                -Isrc -Ibuild src/uniwake_d.c \
+                -o build/uniwake_d \
+                $LIBS
+
+              strip build/uniwake_d
+              file build/uniwake_d
+              ls -lh build/uniwake_d
+            '
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uniwake_d-arm64
+          path: build/uniwake_d
+
+================================================================================
